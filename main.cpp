@@ -1,25 +1,41 @@
 #include "gguf.hpp"
-#include "tokenizer.hpp"
 #include <iostream>
+#include <map>
 
 using namespace std;
 
 int main() {
     GgufFile g;
-    if (!g.load("Qwen4-35B-A3B-IQ4_NL.gguf", true)) return 1;
+    if (!g.load("Qwen4-35B-A3B-IQ4_NL.gguf", false)) return 1;
 
-    cout << "Loaded GGUF v" << g.version << " | " << g.tensors.size() << " tensors\n";
+    cout << "Loaded GGUF v" << g.version << " | " << g.tensors.size() << " tensors\n\n";
 
-    Tokenizer tok;
-    tok.init(g.vocab);
+    map<string, int> counts;
+    map<string, uint64_t> bytes;
+    map<string, const TensorInfo*> example;
 
-    string prompt = "<|im_start|>user\nHello 2026!<|im_end|>\n";
-    auto ids = tok.encode(prompt);
-
-    cout << "Encoded " << ids.size() << " tokens:\n";
-    for (int32_t id : ids) {
-        cout << "  " << id << " -> [" << tok.decode_token(id) << "]\n";
+    for (const auto& t : g.tensors) {
+        string tname = ggml_type_name(t.type);
+        if (tname == "OTHER") {
+            tname = "TYPE_" + to_string(static_cast<uint32_t>(t.type));
+        }
+        counts[tname]++;
+        bytes[tname] += t.nbytes;
+        if (!example.count(tname)) {
+            example[tname] = &t;
+        }
     }
-    cout << "Roundtrip match: " << (tok.decode(ids) == prompt ? "OK" : "MISMATCH") << endl;
+
+    for (const auto& [name, cnt] : counts) {
+        const TensorInfo* ex = example[name];
+        double gb = bytes[name] / (1024.0 * 1024.0 * 1024.0);
+        cout << name << ": " << cnt << " tensors, " << gb << " GiB"
+             << " (e.g. " << ex->name << " [";
+        for (uint32_t d = 0; d < ex->n_dims; d++) {
+            if (d > 0) cout << ", ";
+            cout << ex->dims[d];
+        }
+        cout << "])\n";
+    }
     return 0;
 }
