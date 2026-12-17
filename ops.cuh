@@ -1,0 +1,8 @@
+#pragma once
+
+#include <cuda_fp16.h>
+#include <cstdint>
+
+__global__ void rms_norm(const float* x, const float* w, float* y, int D, float eps);
+__global__ void swiglu(const float* gate, const float* up, float* out, int N);
+__global__ void rope(float* x, int head_dim, int rot_dim, int pos, float freq_base);
