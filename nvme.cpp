@@ -34,3 +34,44 @@ void NvmeReader::close() {
         fd = -1;
     }
 }
+
+bool NvmeReader::read_batch(ReadReq* reqs, int count) {
+    if(count<=0) {
+        return true;
+    }
+    for(int i=0; i<count; i++) {
+        uint64_t aligned_off = reqs[i].file_offset & ~4095ULL;
+        size_t lead = reqs[i].file_offset - aligned_off;
+        reqs[i].lead_offset = lead;
+        size_t aligned_size = (lead + reqs[i].size + 4095) & ~4095ULL;
+
+        struct io_uring_sqe* sqe = io_uring_get_sqe(&ring);
+        if(!sqe) {
+            return false;
+        }
+        io_uring_prep_read(sqe, fd, reqs[i].dst, aligned_size, aligned_off);
+        io_uring_sqe_set_data64(sqe, i);
+    }
+    int ret = io_uring_submit(&ring);
+    if(ret<0) { 
+        return false; 
+    }
+
+    bool ok = true;
+    for(int i=0; i<count; i++) {
+        struct io_uring_cqe* cqe = nullptr;
+        if(io_uring_wait_cqe(&ring, &cqe) < 0) {
+            return false;
+        }
+        uint64_t idx = io_uring_cqe_get_data64(cqe);
+        if(cqe->res < 0) {
+            cerr<<strerror(-cqe->res)<<endl;
+            ok = false;
+        }
+        else if((size_t)cqe->res < reqs[idx].lead_offset + reqs[idx].size) {
+            ok = false;
+        }
+        io_uring_cqe_seen(&ring, cqe);
+    }
+    return ok;
+}
