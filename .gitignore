@@ -1,4 +1,5 @@
 HANDOFF.md
 Qwen4-35B-A3B-IQ4_NL.gguf
+.vscode/
 main
 quant_test
