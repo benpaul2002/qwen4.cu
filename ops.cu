@@ -131,3 +131,65 @@ __global__ void gdn_step(const float* q, const float* k, const float* v, const f
         out[h*128 + j] = out_val;
     }
 }
+
+__global__ void conv1d_silu(const float* x, const float* w, float* state, float* out, int C) {
+    int c = blockIdx.x * blockDim.x + threadIdx.x;
+    if(c>=C) {
+        return;
+    }
+    float s0 = state[c];
+    float s1 = state[C + c];
+    float s2 = state[2*C + c];
+    float cur = x[c];
+    state[c] = s1;
+    state[C + c] = s2;
+    state[2*C + c] = cur;
+    float val = s0 * w[c*4 + 0] + s1 * w[c*4 + 1] + s2 * w[c*4 + 2] + cur * w[c*4 + 3];
+    out[c] = val / (1.0f + expf(-val));
+}
+
+__global__ void moe_topk(const float* logits, int* top_ids, float* top_weights) {
+    int i = blockIdx.x;
+    int lane = threadIdx.x;
+    float vals[8];
+    for(int m=0; m<8; m++) {
+        vals[m] = logits[lane + m*32];
+    }
+    for(int k=0; k<8; k++) {
+        float best_v = -1e30f;
+        int best_i = -1;
+        for(int m=0; m<8; m++) {
+            if(best_v < vals[m]) {
+                best_v = vals[m];
+                best_i = lane + m*32;
+            }
+        }
+        for(int offset=16; offset>0; offset/=2) {
+            float ov = __shfl_down_sync(0xffffffff, best_v, offset);
+            int oi = __shfl_down_sync(0xffffffff, best_i, offset);
+            if(ov>best_v) {
+                best_v = ov;
+                best_i = oi;
+            }
+        }
+        if(lane==0) {
+            top_ids[k] = best_i; 
+            top_weights[k] = best_v;
+        }
+        int winner = __shfl_sync(0xffffffff, best_i, 0);
+        if(winner%32==lane) {
+            vals[winner/32] = -1e30f;
+        }
+    }
+    if(lane==0) {
+        float max_v = top_weights[0];
+        float sum = 0.0f;
+        for(int k=0; k<8; k++) {
+            top_weights[k] = expf(top_weights[k] - max_v);
+            sum += top_weights[k];
+        }
+        for(int k=0; k<8; k++) {
+            top_weights[k] /= sum;
+        }
+    }
+}
