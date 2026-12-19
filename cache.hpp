@@ -3,11 +3,18 @@
 #include <cstddef>
 #include <cstdint>
 #include <vector>
+#include <cuda_runtime.h>
+#include "nvme.hpp"
 
 struct ExpertPtrs {
     void* gate;
     void* up;
     void* down;
+};
+
+struct LayerExpMeta {
+    uint64_t gate_off, up_off, down_off;
+    size_t gate_bytes, up_bytes, down_bytes;
 };
 
 struct ExpertCache {
@@ -31,4 +38,6 @@ struct ExpertCache {
     bool init(int n_slots);
     void destroy();
     int pick_victim(uint64_t min_protected_tick);
+    bool fetch_experts(int layer, const LayerExpMeta& meta, const int* expert_ids, int n_experts, NvmeReader& nvme, cudaStream_t stream, ExpertPtrs* out_ptrs);
 };
+
