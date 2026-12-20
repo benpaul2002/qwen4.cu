@@ -31,3 +31,8 @@ __global__ void matmul_q8_0(const block_q8_0* W, const float* x, float* y, int K
 __global__ void matmul_iq4_nl(const block_iq4_nl* W, const float* x, float* y, int K, int N);
 __global__ void matmul_q4_0(const block_q4_0* W, const float* x, float* y, int K, int N);
 __global__ void matmul_q6_k(const block_q6_k* W, const float* x, float* y, int K, int N);
+__global__ void matmul_f32(const float* W, const float* x, float* y, int K, int N);
+__global__ void matmul_bf16(const uint16_t* W, const float* x, float* y, int K, int N);
+__global__ void dequant_q8_0_row(const block_q8_0* W, int row, float* out, int K, int repeat);
+__global__ void dequant_iq4_nl(const block_iq4_nl* src, float* out, int n_blocks);
+

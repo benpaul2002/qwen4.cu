@@ -19,7 +19,7 @@ bool RunState::init(int max_seq_len) {
         place(v_cache, (size_t)N_ATTN_LAYERS * max_seq * 2 * 256);
         place(gdn_S, (size_t)N_GDN_LAYERS * 32 * 128 * 128);
         place(gdn_conv, (size_t)N_GDN_LAYERS * 3 * 8192);
-        place(ple_conv, 3 * 8192);
+        place(ple_conv, 9 * 8192);
         persistent_bytes = cursor;
 
         place(x_hc, 8192);

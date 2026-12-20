@@ -193,3 +193,180 @@ __global__ void moe_topk(const float* logits, int* top_ids, float* top_weights) 
         }
     }
 }
+
+__global__ void grouped_rms_norm(const float* x, const float* w, float* y, int D, float eps) {
+    int row = blockIdx.x;
+    int lane = threadIdx.x;
+    const float* x_row = x + row*D;
+    float* y_row = y + row*D;
+
+    float sum_sq = 0;
+    for(int i=lane; i<D; i+=32) {
+        sum_sq += x_row[i] * x_row[i];
+    }
+    for(int offset=16; offset>0; offset/=2) {
+        sum_sq += __shfl_down_sync(0xffffffff, sum_sq, offset);
+    }
+    float scale = 0.0f;
+    if(lane==0) {
+        scale = rsqrtf(sum_sq/D + eps);
+    }
+    scale = __shfl_sync(0xffffffff, scale, 0);
+    for(int i=lane; i<D; i+=32) {
+        y_row[i] = x_row[i] * scale * w[row*D + i]; 
+    }
+}
+
+__global__ void hc_scale_silu(float* x, int n_lo, int n_total) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x; 
+    if(i>=n_total) {
+        return;
+    }
+    float v = x[i] * 0.25f;
+    if(i<n_lo) {
+        v = v / (1.0f + expf(-v));
+    }
+    x[i] = v;
+}
+
+__global__ void hc_gate_mean(const float* xn, const float* gate, float* out) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    float sum = 0;
+    for(int s=0; s<4; s++) {
+        int idx = s*2048 + i;
+        sum += xn[idx] / (1.0f + expf(-gate[idx]));
+    }
+    out[i] = sum * 0.25f;
+}
+
+__global__ void hc_combine(float* x_hc, const float* block_out, const float* inject) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    int s = i/2048; 
+    int rem = i%2048;
+    float w = 2.0f / (1.0f + expf(-inject[s]));
+    x_hc[i] += w * block_out[rem];
+}
+
+__global__ void attn_split_q_gate(const float* q_full, float* q_out, float* gate_out) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    int h = i/256; 
+    int d = i%256;
+    q_out[i] = q_full[h*512 + d];
+    gate_out[i] = q_full[h*512 + 256 + d];
+}
+
+__global__ void mul_sigmoid(float* x, const float* gate, int N) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if(i<N) {
+        x[i] *= 1.0f / (1.0f + expf(-gate[i]));
+    }
+}
+
+__global__ void vec_add_scaled(float* dst, const float* src, float w, int N) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if(i<N) {
+        dst[i] += w*src[i];
+    }
+}
+
+__global__ void vec_add_sigmoid_gate(float* dst, const float* src, const float* gate_scalar, int N) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if(i<N) {
+        dst[i] += (1.0f / (1.0f + expf(-gate_scalar[0]))) * src[i];
+    }
+}
+
+__global__ void gdn_gates(const float* ba, const float* ssm_a, const float* dt_bias, float* g_decay, float* beta) {
+    int h = threadIdx.x;
+    beta[h] = 1.0f / (1.0f + expf(-ba[h]));
+    float a = ba[32+h] + dt_bias[h];
+    float sp = (a>20.0f) ? a : log1pf(expf(a));
+    g_decay[h] = expf(sp*ssm_a[h]);
+}
+
+__global__ void l2_norm_heads(float* x, int D, float scale, float eps) {
+    int head = blockIdx.x;
+    int lane = threadIdx.x;
+    float* row = x + head*D;
+    float sum_sq = 0.0f;
+    for(int i=lane; i<D; i+=32) {
+        sum_sq += row[i]*row[i];
+    }
+    for(int offset=16; offset>0; offset/=2) {
+        sum_sq += __shfl_down_sync(0xffffffff, sum_sq, offset);
+    }
+    float inv = 0.0f;
+    if(lane==0) {
+        inv = scale * rsqrtf(sum_sq + eps);
+    }
+    inv = __shfl_sync(0xffffffff, inv, 0);
+    for(int i=lane; i<D; i+=32) {
+        row[i] *= inv;
+    }
+}
+
+__global__ void rms_norm_gated_sigmoid(const float* x, const float* w, const float* z, float* y, int D, float eps) {
+    int row = blockIdx.x;
+    int lane = threadIdx.x;
+    const float* x_row = x + row*D;
+    float* y_row = y + row*D;
+    const float* z_row = z + row*D ;
+
+    float sum_sq = 0;
+    for(int i=lane; i<D; i+=32) {
+        sum_sq += x_row[i] * x_row[i];
+    }
+    for(int offset=16; offset>0; offset/=2) {
+        sum_sq += __shfl_down_sync(0xffffffff, sum_sq, offset);
+    }
+    float scale = 0.0f;
+    if(lane==0) {
+        scale = rsqrtf(sum_sq/D + eps);
+    }
+    scale = __shfl_sync(0xffffffff, scale, 0);
+    for(int i=lane; i<D; i+=32) {
+        y_row[i] = x_row[i] * scale * w[i] / (1.0f + expf(-z_row[i]));
+    }
+}
+
+__global__ void ple_gate_value(const float* key, const float* query, const float* value, float* gated) {
+    int i = blockIdx.x; 
+    int lane = threadIdx.x;
+    const float* k = key + i*2048;
+    const float* q = query + i*2048;
+    float dot = 0;
+    float g = 0;
+    for(int j=lane; j<2048; j+=32) {
+        dot += k[j] * q[j];
+    }
+    for(int offset=16; offset>0; offset/=2) {
+        dot += __shfl_down_sync(0xffffffff, dot, offset);
+    }
+    if(lane==0) {
+        dot *= rsqrtf(2048.0f);
+        float sgn = (dot > 0.0f) ? 1.0f : (dot < 0.0f ? -1.0f : 0.0f);
+	    g = 1.0f / (1.0f + expf(-(sgn * sqrtf(fmaxf(fabsf(dot), 1e-6f)))));
+    }
+    g = __shfl_sync(0xffffffff, g, 0);
+    for(int j=lane; j<2048; j+=32) {
+        gated[i*2048 + j] = value[j] * g;
+    }
+}
+
+__global__ void ple_conv1d_silu_add(const float* x, const __half* w, float* state, const float* gated, float* x_hc, int C) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if(i>=C) {
+        return;
+    }
+    float s0 = state[i];
+    float s3 = state[3*C + i];
+    float s6 = state[6*C + i];
+    float cur = x[i];
+    for(int j=0; j<8; j++) {
+        state[j*C + i] = state[(j+1)*C + i]; 
+    }
+    state[8*C + i] = cur;
+    float val = s0 * __half2float(w[i*4]) + s3 * __half2float(w[i*4 + 1]) + s6 * __half2float(w[i*4 + 2]) + cur * __half2float(w[i*4 + 3]);
+	float conv_out = val / (1.0f + expf(-val));
+  	x_hc[i] += gated[i] + conv_out;
+}

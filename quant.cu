@@ -114,3 +114,62 @@ __global__ void matmul_q6_k(const block_q6_k* W, const float* x, float* y, int K
         y[row] = sum;
     }
 }
+
+__global__ void matmul_f32(const float* W, const float* x, float* y, int K, int N) {
+    int row = blockIdx.x;
+    int lane = threadIdx.x;
+    float sum = 0;
+    for(int i=lane; i<K; i+=32) {
+        sum += W[(size_t)row * K + i] * x[i];
+    }
+    for(int offset=16; offset>0; offset/=2) {
+        sum += __shfl_down_sync(0xffffffff, sum, offset);
+    }
+    if(lane==0) {
+        y[row] = sum;
+    }
+}
+
+__global__ void matmul_bf16(const uint16_t* W, const float* x, float* y, int K, int N) {
+    int row = blockIdx.x;
+    int lane = threadIdx.x;
+    float sum = 0;
+    for(int i=lane; i<K; i+=32) {
+        float w = __uint_as_float((uint32_t)W[(size_t)row * K + i] << 16);
+        sum += w * x[i];
+    }
+    for(int offset=16; offset>0; offset/=2) {
+        sum += __shfl_down_sync(0xffffffff, sum, offset);
+    }
+    if(lane==0) {
+        y[row] = sum;
+    }
+}
+
+__global__ void dequant_q8_0_row(const block_q8_0* W, int row, float* out, int K, int repeat) {
+    int blk = blockIdx.x;
+    int lane = threadIdx.x;
+    int nb = K/32;
+    const block_q8_0& b = W[(size_t)row * nb + blk];
+    float val = __half2float(b.d) * b.qs[lane];
+    for(int r=0; r<repeat; r++) {
+        out[r*K + blk*32 + lane] = val;
+    }
+}
+
+__global__ void dequant_iq4_nl(const block_iq4_nl* src, float* out, int n_blocks) {
+    int blk = blockIdx.x;
+    int lane = threadIdx.x;
+    if(blk>=n_blocks) {
+        return;
+    }
+    float d = __half2float(src[blk].d);
+    uint8_t byte = src[blk].qs[lane % 16];
+    if(lane<16) {
+        byte &= 0x0F;
+    } 
+    else {
+        byte >>= 4;
+    }
+    out[blk*32 + lane] = d * kvalues_iq4nl[byte];
+}
