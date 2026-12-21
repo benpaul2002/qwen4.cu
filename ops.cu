@@ -94,7 +94,7 @@ __global__ void attn_decode(const float* q, const float* k_cache, const float* v
 __global__ void gdn_step(const float* q, const float* k, const float* v, const float* g, const float* beta, float* S, float* out) {
     int j = blockIdx.x;
     int h = blockIdx.y;
-    int qk_h = h/2;
+    int qk_h = h%16;
     int lane = threadIdx.x;
 
     float* S_row = S + (h*128 + j) * 128;
